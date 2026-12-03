@@ -1,6 +1,8 @@
 ---
 name: foruforge
 description: Build a task-specific question outline in the main Codex chat, open a standalone constraint canvas that lays out the outline automatically, then review its decisions.
+metadata:
+  version: "1.0.0"
 ---
 
 # 项目约束 · Codex 适配流程
