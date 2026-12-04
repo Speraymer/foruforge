@@ -1,4 +1,4 @@
-import { fresh, addNode, addNote } from '../scripts/core.mjs'
+import { fresh, addNode, addNote, setPolicy, validPolicyValue } from '../scripts/core.mjs'
 
 const levels = new Set(['阻塞必须问', '建议问', '可默认', '风险提示'])
 const policyKeys = new Set(Object.keys(fresh().policy))
@@ -7,7 +7,7 @@ const label = (value, name, limit = 200) => {
   return value.trim()
 }
 
-export function createProject(goal, profile = 'general', title = '', outline, requiredPolicyKeys) {
+export function createProject(goal, profile = 'general', title = '', outline, requiredPolicyKeys, { deliveryMode, initialPolicy, globalConstraints } = {}) {
   const doc = fresh(label(goal, '项目目标', 300))
   doc.title = title ? label(title, '展示标题', 8) : [...doc.goal].slice(0, 8).join('')
   if ([...doc.title].length > 8) throw Error('展示标题需为 1–8 个字')
@@ -15,9 +15,48 @@ export function createProject(goal, profile = 'general', title = '', outline, re
   if (!Array.isArray(outline) || !outline.length || outline.length > 12) throw Error('目录需包含 1–12 个大项')
   const keys = requiredPolicyKeys ?? (profile === 'general' ? ['questionStrategy', 'deliveryFormat'] : undefined)
   if (keys !== undefined && (!Array.isArray(keys) || keys.some(key => !policyKeys.has(key)) || new Set(keys).size !== keys.length)) throw Error('必填全局项无效')
-  if (profile === 'general' && keys.some(key => !['questionStrategy', 'deliveryFormat', 'deadline', 'budget', 'docsTests'].includes(key))) throw Error('通用任务的必填项无法在画布中填写')
-  if (keys !== undefined) doc.requiredPolicyKeys = keys
+  if (profile === 'general' && keys.some(key => !['questionStrategy', 'deliveryFormat', 'deadline', 'budget', 'docsTests', 'allowPaid', 'allowSubagents'].includes(key))) throw Error('通用任务的必填项无法在画布中填写')
   doc.profile = profile
+  if (keys !== undefined) doc.requiredPolicyKeys = keys.filter(key => key !== 'allowSubagents')
+  if (deliveryMode !== undefined) {
+    if (!['homework', 'personal', 'general'].includes(deliveryMode)) throw Error('交付类型无效')
+    doc.deliveryMode = deliveryMode
+  }
+  if (globalConstraints !== undefined) {
+    if (!Array.isArray(globalConstraints) || globalConstraints.length > 30) throw Error('全局约束需为列表，最多 30 项')
+    const seen = new Set()
+    doc.globalConstraints = globalConstraints.map(field => {
+      const key = field?.key
+      if (typeof key !== 'string' || !/^[a-z][a-zA-Z0-9]{0,39}$/.test(key) ||
+          key in Object.prototype || key === 'allowSubagents' || seen.has(key)) throw Error('全局约束编号无效或重复')
+      seen.add(key)
+      const title = label(field.label, '全局约束标题', 60)
+      const hint = field.hint === undefined ? '' : label(field.hint, '全局约束说明', 160)
+      if (field.options === undefined) {
+        if (['allowPaid', 'allowFirewallPlatform', 'allowOverseasApi', 'allowNonOpenLicense', 'dataExport',
+          'developmentScale', 'scopeExpansion', 'questionStrategy', 'externalPolicy'].includes(key))
+          throw Error('「' + title + '」需要提供选项')
+        return { key, label: title, hint }
+      }
+      if (!Array.isArray(field.options) || field.options.length < 1 || field.options.length > 8)
+        throw Error('「' + title + '」需提供 1–8 个选项')
+      const options = field.options.map(option => {
+        const value = typeof option?.value === 'boolean' ? option.value : label(option?.value, '选项值', 300)
+        if (!validPolicyValue(key, value)) throw Error('「' + title + '」的选项值无效')
+        return { value, label: label(option.label, '选项名称', 100) }
+      })
+      if (new Set(options.map(option => option.value)).size !== options.length)
+        throw Error('「' + title + '」的选项重复')
+      return { key, label: title, hint, options }
+    })
+  }
+  if (initialPolicy !== undefined) {
+    if (!initialPolicy || typeof initialPolicy !== 'object' || Array.isArray(initialPolicy)) throw Error('初始政策无效')
+    for (const [key, value] of Object.entries(initialPolicy)) setPolicy(doc, key, value)
+  }
+  for (const field of doc.globalConstraints ?? []) {
+    if (doc.policyConfirmed[field.key]) field.prefilled = true
+  }
   doc.dynamicOutline = true
   const prepared = [], bigNames = new Set()
   let count = 0

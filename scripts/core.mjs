@@ -4,14 +4,42 @@ const noteTypes = ['需求', '约束', '问题', '验收', '风险']
 const levels = ['硬约束', '软约束', '偏好', '禁止项']
 const statuses = ['待确认', '已确认', '阻塞', '已验收']
 
+export const deliveryOptions = {
+  developmentScale: ['1', '2', '3', '4'],
+  scopeExpansion: ['仅约定范围', '仅确认的扩展', '授权范围内自主扩展']
+}
+
+export function validPolicyValue(key, value) {
+  if (value === null) return true
+  if (Object.hasOwn(deliveryOptions, key)) return value === '' || deliveryOptions[key].includes(value)
+  if (key === 'completionTarget') return typeof value === 'string' && value.length <= 1000
+  if (key === 'questionStrategy') return value === '' || ['阻塞必停', '只记录继续', '按默认继续', '到节点再停'].includes(value)
+  if (key === 'externalPolicy') return value === '' || ['需审批', '允许翻墙平台', '禁止翻墙平台', '需替代方案'].includes(value)
+  if (['allowPaid', 'allowSubagents', 'allowFirewallPlatform', 'allowOverseasApi', 'allowNonOpenLicense', 'dataExport'].includes(key)) return typeof value === 'boolean'
+  return ['string', 'boolean'].includes(typeof value)
+}
+
+export function setPolicy(doc, key, value) {
+  const field = doc.globalConstraints?.find(item => item.key === key)
+  const normalized = typeof value === 'string' ? value.trim() : value
+  const validChoice = !field?.options || normalized === null || normalized === '' ||
+    field.options.some(option => option.value === normalized)
+  const validInput = !field || field.options || normalized === null || typeof normalized === 'string'
+  if (typeof key !== 'string' || !(field || Object.hasOwn(fresh().policy, key)) ||
+      !validPolicyValue(key, normalized) || !validChoice || !validInput) throw Error('政策字段或值无效：' + key)
+  doc.policy[key] = normalized
+  doc.policyConfirmed ??= {}
+  doc.policyConfirmed[key] = value !== null && doc.policy[key] !== ''
+}
+
 export function fresh(goal = '') {
   const project = id()
   return { version: 1, goal, nodes: [{ id: project, parentId: null, title: '项目', kind: '项目', order: 0 }], notes: [], customQuestions: [], policy: {
     questionStrategy: '阻塞必停', externalPolicy: '需审批', allowFirewallPlatform: null,
-    allowOverseasApi: null, allowNonOpenLicense: null, allowPaid: null,
+    allowOverseasApi: null, allowNonOpenLicense: null, allowPaid: null, allowSubagents: true,
     budget: '', deadline: '', stack: '', deployment: '', accountPermissions: '', dataExport: null,
     compliance: '', deliveryFormat: '', compatibility: '', docsTests: '', failureStrategy: '',
-    rollbackBackup: '', irreversibleApproval: ''
+    rollbackBackup: '', irreversibleApproval: '', developmentScale: '', scopeExpansion: '', completionTarget: ''
   }, policyConfirmed: {}, answers: {}, decisions: [], exportOverrides: [] }
 }
 
@@ -104,7 +132,12 @@ const policyLabels = {
   deliveryFormat:['交付格式','建议写明需要交付的文件或成果'], docsTests:['验收与检查','建议写明检查方式'], accountPermissions:['账号与权限','建议提供测试账号和授权范围'],
   budget:['预算上限','建议给出金额或明确零新增费用'], deadline:['时间上限','建议给出截止日或天数'],
   compliance:['合规与安全要求','建议提供组织现有标准'], rollbackBackup:['回滚与备份','建议说明恢复方法'],
-  irreversibleApproval:['不可逆操作审批','建议指定审批人和触发条件']
+  irreversibleApproval:['不可逆操作审批','建议指定审批人和触发条件'],
+  allowSubagents:['子会话协作',''],
+  allowPaid:['付费服务','明确是否允许付费，允许时还需明确费用范围'],
+  developmentScale:['开发规模','选择 1–4 级，由主会话把规模细化成验收范围'],
+  scopeExpansion:['功能扩展权限','明确是否允许增加功能及适用范围'],
+  completionTarget:['目标完成度','描述最终必须达到的状态及如何判断']
 }
 const requiredPolicy = {
   general:['questionStrategy','externalPolicy'],
@@ -112,11 +145,25 @@ const requiredPolicy = {
   enterprise:['questionStrategy','externalPolicy','dataExport','deployment','accountPermissions','budget','deadline','compliance','rollbackBackup','irreversibleApproval'],
   coursework:['questionStrategy','externalPolicy','deliveryFormat']
 }
+export function projectPolicyKeys(doc) {
+  if (doc.globalConstraints) return doc.globalConstraints.map(field => field.key)
+  const keys = (doc.requiredPolicyKeys ?? requiredPolicy[doc.profile || 'small'] ?? requiredPolicy.general)
+    .filter(key => key !== 'allowSubagents')
+  if (!doc.deliveryMode) return keys
+  const extra = ['scopeExpansion', 'completionTarget']
+  if (doc.deliveryMode === 'personal') extra.push('developmentScale')
+  return [...new Set([...keys, ...extra])]
+}
+
 export function reviewGaps(doc) {
   const pendingQuestions=questions(doc).filter(x=>x.level==='阻塞必须问'&&!doc.answers[x.id]?.value)
-  const keys=doc.requiredPolicyKeys ?? requiredPolicy[doc.profile || 'small'] ?? requiredPolicy.general
+  const keys = projectPolicyKeys(doc)
   const pendingPolicy=keys.filter(key=>doc.policy[key]===null || doc.policy[key]===undefined || doc.policy[key]==='' || !doc.policyConfirmed?.[key])
-    .map(key=>({key,label:policyLabels[key]?.[0]||key,suggestion:policyLabels[key]?.[1]||'请确认该设置'}))
+    .map(key => {
+      const field = doc.globalConstraints?.find(item => item.key === key)
+      return { key, label: field?.label ?? policyLabels[key]?.[0] ?? key,
+        suggestion: field ? field.hint || '请确认这项项目约束' : policyLabels[key]?.[1] || '请确认该设置' }
+    })
   return {questions:pendingQuestions,policy:pendingPolicy}
 }
 
@@ -161,14 +208,24 @@ export function exportPack(doc, kind, format, override) {
   const allQuestions=questions(doc).map(x=>({...x,answer:doc.answers[x.id]||null}))
   const acceptance=realNotes.filter(n=>n.doneDefinition||n.verification).map(n=>({id:n.id,title:n.title,doneDefinition:n.doneDefinition,verification:n.verification,owner:n.owner}))
   const executionOrder=doc.nodes.flatMap(node=>realNotes.filter(n=>n.nodeId===node.id).map(n=>n.id))
+  const policy = doc.globalConstraints
+    ? Object.fromEntries(Object.entries(doc.policy).filter(([key]) => doc.policyConfirmed?.[key]))
+    : { ...doc.policy }
+  policy.allowSubagents = doc.policy.allowSubagents !== false
   const pack={schemaVersion:2,kind,goal:doc.goal,profile:doc.profile||'small',status:unresolved?'未完成规划草案':'约束记录',readyForExecution:false,
     answerSummary:{answered:allQuestions.filter(x=>x.answer).length,total:allQuestions.length,unansweredBlocking:gaps.questions.map(x=>x.id),unconfirmedRequiredPolicy:gaps.policy},
-    tree:doc.nodes,notes:realNotes,hardConstraints:realNotes.filter(n=>n.locked||n.level==='硬约束'),prohibitions:realNotes.filter(n=>n.level==='禁止项'),policy:doc.policy,policyConfirmed:doc.policyConfirmed||{},requiredPolicyKeys:doc.requiredPolicyKeys||null,
-    questions:allQuestions,conflicts:conflicts(doc),decisions:doc.decisions,exportOverride:decision,acceptance,executionOrder,defaultStrategy:doc.policy.questionStrategy}
+    deliveryMode:doc.deliveryMode || null,tree:doc.nodes,notes:realNotes,hardConstraints:realNotes.filter(n=>n.locked||n.level==='硬约束'),prohibitions:realNotes.filter(n=>n.level==='禁止项'),policy,policyConfirmed:doc.policyConfirmed||{},requiredPolicyKeys:doc.globalConstraints || doc.deliveryMode || doc.requiredPolicyKeys ? projectPolicyKeys(doc) : null,
+    ...(doc.globalConstraints ? { globalConstraints: doc.globalConstraints } : {}),
+    questions:allQuestions,conflicts:conflicts(doc),decisions:doc.decisions,exportOverride:decision,acceptance,executionOrder,defaultStrategy:doc.policy.questionStrategy || '阻塞必停'}
   if (format==='json') return JSON.stringify(pack,null,2)
   const answered=allQuestions.filter(x=>x.answer), pending=allQuestions.filter(x=>!x.answer)
   const showValue=v=>typeof v==='boolean'?(v?'允许':'禁止'):String(v)
-  const policyLines=Object.entries(doc.policy).filter(([,v])=>v!==null&&v!==undefined&&v!=='').map(([key,value])=>`- ${policyLabels[key]?.[0]||key}：${showValue(value)}${doc.policyConfirmed?.[key]?'':'（预设或未确认）'}`)
+  const policyLines = Object.entries(policy).filter(([,value]) => value !== null && value !== undefined && value !== '').map(([key,value]) => {
+    const field = doc.globalConstraints?.find(item => item.key === key)
+    const label = field?.label ?? policyLabels[key]?.[0] ?? key
+    const display = field?.options?.find(option => option.value === value)?.label ?? showValue(value)
+    return `- ${label}：${display}${key === 'allowSubagents' || doc.policyConfirmed?.[key] ? '' : '（预设或未确认）'}`
+  })
   const lines=[`# ${kind==='ai'?'给 AI 的项目约束':'项目任务书'}`,`目标：${doc.goal}`,`状态：${pack.status}；已回答 ${answered.length}/${allQuestions.length} 题。${unresolved?'待确认事项列于下文。':''}`]
   lines.push('', '## 目录',...doc.nodes.filter(n=>n.kind!=='项目').map(n=>`${n.kind==='大项'?'':'  '}- ${n.title}`),
     '', '## 已确认决策',...(answered.length?answered.map(x=>`- ${x.title}：${x.answer.value}${x.answer.reason?`（理由：${x.answer.reason}）`:''}`):['- 暂无已回答问题。']),

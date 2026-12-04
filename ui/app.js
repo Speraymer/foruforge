@@ -89,23 +89,61 @@ function notesPanel(sub) {
   const notes=state.doc.notes.filter(n=>n.nodeId===sub.id), editing=state.doc.notes.find(n=>n.id===editNoteId)
   return `<h2>${esc(sub.title)} · 原子便签</h2><p class="subdesc">问题与需求以单条便签保存；硬约束一经锁定，解锁必须留下审批记录。</p>${notes.map(n=>`<div class="noteCard"><strong>${esc(n.title)}</strong><small>${esc(n.type)} · ${esc(n.level)} · ${esc(n.status)} ${n.locked?'<span class="lock">· 已锁定</span>':''}</small><small>${esc(n.description||'暂无描述')}</small><div class="actions"><button class="btn small ghost" data-edit-note="${n.id}">编辑</button><button class="btn small ghost" data-lock-note="${n.id}">${n.locked?'申请解锁':'设为硬约束'}</button></div></div>`).join('')}<h3>${editing?'编辑便签':'新增便签'}</h3><form id="note-form"><input type="hidden" name="id" value="${esc(editing?.id||'')}"><label class="formLabel">一句话标题<input class="field" name="title" required maxlength="200" value="${esc(editing?.title||'')}"></label><div class="formGrid"><label>类型<select class="field" name="type">${['需求','约束','问题','验收','风险'].map(v=>`<option ${editing?.type===v?'selected':''}>${v}</option>`).join('')}</select></label><label>约束等级<select class="field" name="level">${['软约束','硬约束','偏好','禁止项'].map(v=>`<option ${editing?.level===v?'selected':''}>${v}</option>`).join('')}</select></label></div><label class="formLabel">描述<textarea class="field" name="description">${esc(editing?.description||'')}</textarea></label><label class="formLabel">完成定义<textarea class="field" name="doneDefinition">${esc(editing?.doneDefinition||'')}</textarea></label><label class="formLabel">验证方式<input class="field" name="verification" value="${esc(editing?.verification||'')}"></label><div class="qActions"><button type="submit" class="btn small primary">${editing?'保存便签':'添加便签'}</button></div></form>`
 }
+function projectConstraintsPanel() {
+  const doc = state.doc
+  const fields = doc.globalConstraints.filter(field => !field.prefilled || !doc.policyConfirmed?.[field.key])
+  const missing = new Set(state.review?.policy.map(item => item.key) || [])
+  const heading = '<h2>全局约束</h2>'
+  if (!fields.length) return heading + '<p class="subdesc">这个项目没有需要你确认的全局约束。</p>'
+  return heading + '<p class="subdesc">这些决定适用于整个项目。更改会自动保存。</p>' +
+    fields.map(field => {
+      const key = esc(field.key)
+      const hint = field.hint ? `<span class="constraintHint" id="constraint-${key}">${esc(field.hint)}</span>` : ''
+      const value = doc.policyConfirmed?.[field.key] ? doc.policy[field.key] : ''
+      const attributes = `class="field" data-policy="${key}"${hint ? ` aria-describedby="constraint-${key}"` : ''}`
+      const control = field.options
+        ? `<select ${attributes}><option value="">请选择</option>${field.options.map((option, index) =>
+          `<option value="${index}"${option.value === value ? ' selected' : ''}>${esc(option.label)}</option>`).join('')}</select>`
+        : `<input ${attributes} maxlength="1000" value="${esc(value ?? '')}">`
+      return `<div class="constraintField"><label class="formLabel"><strong>${esc(field.label)}</strong>${missing.has(field.key) ? ' <span class="requiredMark">待确认</span>' : ''}${control}</label>${hint}</div>`
+    }).join('')
+}
+
 function policyPanel() {
+  if (state.doc.globalConstraints) return projectConstraintsPanel()
   const p=state.doc.policy, missing=new Set(state.review?.policy.map(x=>x.key)||[])
   const mark=(key,label)=>`${label}${missing.has(key)?' <span class="requiredMark">待确认</span>':''}`
   const select=(label,key,options)=>`<label class="formLabel">${mark(key,label)}<select class="field" data-policy="${key}">${options.map(([v,title])=>`<option value="${esc(v)}" ${String(p[key]??'')===v?'selected':''}>${esc(title)}</option>`).join('')}</select></label>`
   const input=(label,key,placeholder='')=>`<label class="formLabel">${mark(key,label)}<input class="field" data-policy="${key}" placeholder="${esc(placeholder)}" value="${esc(p[key]??'')}"></label>`
   const yesNo=[['','未决定'],['true','允许'],['false','禁止']]
-  if (state.doc.profile === 'general') return `<h2>全局设置</h2><p class="subdesc">只确认与本任务相关的交付信息。</p>${missing.size?`<div class="notice">${missing.size} 项必填设置尚未确认。</div>`:''}${select('遇问题策略','questionStrategy',[['阻塞必停','阻塞必停'],['只记录继续','只记录继续'],['按默认继续','按默认继续'],['到节点再停','到节点再停']])}${input('交付格式','deliveryFormat')}${input('截止时间','deadline')}${input('预算上限','budget')}${input('验收与检查','docsTests')}<button class="btn small primary policyConfirm" data-confirm-policy>确认已填写的全局设置</button>`
-  return `<h2>全局政策</h2><p class="subdesc">带“待确认”的项目需要填写或确认。保守预设也需明确确认。</p>${missing.size?`<div class="notice">${missing.size} 项必填全局政策尚未确认。建议逐项填写；留空时只能导出未完成草案。</div>`:''}${select('遇问题策略','questionStrategy',[['阻塞必停','阻塞必停'],['只记录继续','只记录继续'],['按默认继续','按默认继续'],['到节点再停','到节点再停']])}${select('外部依赖政策','externalPolicy',[['需审批','需审批'],['允许翻墙平台','允许翻墙平台'],['禁止翻墙平台','禁止翻墙平台'],['需替代方案','需替代方案']])}<div class="formGrid">${select('数据上传或出境','dataExport',yesNo)}${select('付费服务','allowPaid',yesNo)}${select('需翻墙平台','allowFirewallPlatform',yesNo)}${select('境外 API','allowOverseasApi',yesNo)}${select('非开源许可','allowNonOpenLicense',yesNo)}${input('预算上限','budget','金额或零新增费用')}${input('时间上限（天）','deadline','例如 20')}${input('技术栈限制','stack')}${input('部署环境','deployment')}${input('账号与权限','accountPermissions')}${input('合规与安全','compliance')}${input('交付格式','deliveryFormat')}${input('版本兼容','compatibility')}${input('文档和测试','docsTests')}${input('失败处理','failureStrategy')}${input('回滚与备份','rollbackBackup')}${input('不可逆操作审批','irreversibleApproval')}</div><button class="btn small primary policyConfirm" data-confirm-policy>确认已填写的全局设置</button>`
+  const mode = state.doc.deliveryMode
+  const scopes = [['','未决定'], ...(state.deliveryOptions?.scopeExpansion || []).map(value => [value, value])]
+  const scaleLabels = ['核心功能', '完整基础版', '多场景完整产品', '大型产品']
+  const scales = [['','未决定'], ...(state.deliveryOptions?.developmentScale || []).map(value => [value, value + ' 级 · ' + scaleLabels[Number(value) - 1]])]
+  const delivery = mode ? '<h3>交付目标</h3>' +
+    (mode === 'personal' ? select('开发规模', 'developmentScale', scales) +
+      '<p class="subdesc">开发规模决定功能体量。具体功能清单及验收边界在项目问题中确认。</p>' : '') +
+    select(mode === 'homework' ? '作业扩展权限' : '功能扩展权限', 'scopeExpansion', scopes) +
+    input('目标完成度', 'completionTarget', '例如：交付可本机运行的版本，核心流程通过验收') : ''
+  if (state.doc.profile === 'general') return `<h2>全局设置</h2><p class="subdesc">适用于整个项目。更改会自动保存。</p>${missing.size?`<div class="notice">${missing.size} 项必填设置尚未确认。</div>`:''}${select('遇问题策略','questionStrategy',[['阻塞必停','阻塞必停'],['只记录继续','只记录继续'],['按默认继续','按默认继续'],['到节点再停','到节点再停']])}${input('交付格式','deliveryFormat')}${input('截止时间','deadline')}${input('预算上限','budget')}${input('验收与检查','docsTests')}${(mode || state.doc.requiredPolicyKeys?.includes('allowPaid')) ? select('付费服务','allowPaid',yesNo) : ''}${delivery}<button class="btn small primary policyConfirm" data-confirm-policy>确认已填写的全局设置</button>`
+  return `<h2>全局政策</h2><p class="subdesc">带“待确认”的项目需要填写或确认。保守预设也需明确确认。</p>${missing.size?`<div class="notice">${missing.size} 项必填全局政策尚未确认。建议逐项填写；留空时只能导出未完成草案。</div>`:''}${select('遇问题策略','questionStrategy',[['阻塞必停','阻塞必停'],['只记录继续','只记录继续'],['按默认继续','按默认继续'],['到节点再停','到节点再停']])}${select('外部依赖政策','externalPolicy',[['需审批','需审批'],['允许翻墙平台','允许翻墙平台'],['禁止翻墙平台','禁止翻墙平台'],['需替代方案','需替代方案']])}<div class="formGrid">${select('数据上传或出境','dataExport',yesNo)}${select('付费服务','allowPaid',yesNo)}${select('需翻墙平台','allowFirewallPlatform',yesNo)}${select('境外 API','allowOverseasApi',yesNo)}${select('非开源许可','allowNonOpenLicense',yesNo)}${input('预算上限','budget','金额或零新增费用')}${input('时间上限（天）','deadline','例如 20')}${input('技术栈限制','stack')}${input('部署环境','deployment')}${input('账号与权限','accountPermissions')}${input('合规与安全','compliance')}${input('交付格式','deliveryFormat')}${input('版本兼容','compatibility')}${input('文档和测试','docsTests')}${input('失败处理','failureStrategy')}${input('回滚与备份','rollbackBackup')}${input('不可逆操作审批','irreversibleApproval')}</div>${delivery}<button class="btn small primary policyConfirm" data-confirm-policy>确认已填写的全局设置</button>`
 }
+function deliveryPanel() {
+  const report = state.delivery
+  if (!report) return state.doc.deliveryMode ? '<h3>交付验收</h3><p class="subdesc">等待主会话记录实际验收结果。</p>' : ''
+  const manual = (report.manual || []).map(item => `<div class="conflictCard"><b>${esc(item.title)}</b><p>入口 · ${esc(item.entry)}</p><p>操作 · ${esc(item.action)}</p><p>验证 · ${esc(item.verify)}</p></div>`).join('')
+  const failures = (report.failures || []).map(item => `<div class="conflictCard"><b>${esc(item.title)}</b><p>${esc(item.evidence)}</p></div>`).join('')
+  return `<h3>交付验收</h3><div class="${report.status === '验收通过' ? 'success' : 'notice'}">${esc(report.status)}${report.rounds === undefined ? '' : ' · ' + report.rounds + ' 轮审查'}${report.error ? '<p>' + esc(report.error) + '</p>' : ''}</div>${failures}${manual}`
+}
+
 function exportPanel() {
   const pending=state.review?.questions||[], policies=state.review?.policy||[], relevant=state.conflicts.filter(c=>!['unanswered','unconfirmed-policy'].includes(c.code))
-  return `<h2>检查与交付</h2><p class="subdesc">导出前会逐项提醒未回答的问题和必填政策，并给出建议。</p><div class="${pending.length||policies.length?'notice':'success'}">${pending.length||policies.length?`尚有 ${pending.length} 道阻塞问题、${policies.length} 项必填全局政策未确认。建议先回答；留空提交会生成供主会话补全的规划草案。`:'必填项已确认；主会话仍需复核执行包。'}</div><h3>冲突与风险 · ${state.conflicts.length}</h3>${relevant.map(c=>`<div class="conflictCard"><b>${esc(c.message)}</b><p>建议：${esc(c.fix)}</p></div>`).join('')||'<div class="success">当前未发现其他规则冲突。</div>'}<h3>下载执行包</h3><div class="exportList"><button class="btn" data-export="task:text">项目任务书 · 纯文本</button><button class="btn" data-export="task:json">项目任务书 · JSON</button><button class="btn" data-export="ai:text">给 AI 的项目约束 · 纯文本</button><button class="btn" data-export="ai:json">给 AI 的项目约束 · JSON</button></div><button class="btn primary" data-submit>提交给主对话复核</button>${state.doc.submittedAt?`<div class="success">已生成${pending.length||policies.length?'未完成草案':'执行包'}：<br><code>${esc(state.doc.executionPackFile||'')}</code><br>返回主聊天发送“画布已提交”，由主会话复核。</div>`:''}`
+  return `<h2>检查与交付</h2><p class="subdesc">导出前会逐项提醒待回答的问题和待确认的全局约束，并给出建议。</p><div class="${pending.length||policies.length?'notice':'success'}">${pending.length||policies.length?`尚有 ${pending.length} 道阻塞问题、${policies.length} 项全局约束待确认。建议先回答；留空提交会生成供主会话补全的规划草案。`:'必填项已确认。提交后由主会话复核约束，实施并反复验收交付物。'}</div><h3>冲突与风险 · ${state.conflicts.length}</h3>${relevant.map(c=>`<div class="conflictCard"><b>${esc(c.message)}</b><p>建议：${esc(c.fix)}</p></div>`).join('')||'<div class="success">当前未发现其他规则冲突。</div>'}${deliveryPanel()}<h3>下载执行包</h3><div class="exportList"><button class="btn" data-export="task:text">项目任务书 · 纯文本</button><button class="btn" data-export="task:json">项目任务书 · JSON</button><button class="btn" data-export="ai:text">给 AI 的项目约束 · 纯文本</button><button class="btn" data-export="ai:json">给 AI 的项目约束 · JSON</button></div><button class="btn primary" data-submit>提交给主对话复核</button>${state.doc.submittedAt?`<div class="success">已生成${pending.length||policies.length?'未完成草案':'执行包'}：<br><code>${esc(state.doc.executionPackFile||'')}</code><br>返回主聊天发送“画布已提交”，由主会话复核。</div>`:''}`
 }
 function reviewDialog() {
   if(!reviewAction)return ''
   const pending=state.review?.questions||[], policies=state.review?.policy||[]
-  return `<div class="reviewBackdrop"><section class="reviewDialog" role="dialog" aria-modal="true" aria-label="提交前待确认事项"><h2>${reviewAction.submit?'提交':'导出'}前请复核</h2><p>还有 ${pending.length} 道阻塞问题、${policies.length} 项必填全局政策未确认。建议返回逐项回答；留空导出将生成供主会话补全的“未完成规划草案”。</p><div class="reviewList">${policies.map(x=>`<div><b>全局 · ${esc(x.label)}</b><span>${esc(x.suggestion)}</span></div>`).join('')}${pending.map(x=>`<div><b>${esc(x.group||x.category)} · ${esc(x.title)}</b><span>建议考虑：${esc(x.options[0]||x.defaultValue)}；参考预设：${esc(x.defaultValue)}（待确认）</span></div>`).join('')}</div><label class="formLabel">确认人<input class="field" id="review-by" maxlength="100" placeholder="记录本次留空决定的人"></label><label class="formLabel">留空理由<input class="field" id="review-reason" maxlength="500" placeholder="例如：资料尚未取得，先导出供主会话补充"></label><div class="reviewActions"><button class="btn ghost" data-review-cancel>返回填写</button><button class="btn primary" data-review-confirm>确认留空并继续</button></div></section></div>`
+  return `<div class="reviewBackdrop"><section class="reviewDialog" role="dialog" aria-modal="true" aria-label="提交前待确认事项"><h2>${reviewAction.submit?'提交':'导出'}前请复核</h2><p>还有 ${pending.length} 道阻塞问题、${policies.length} 项全局约束待确认。建议返回逐项回答；留空导出将生成供主会话补全的“未完成规划草案”。</p><div class="reviewList">${policies.map(x=>`<div><b>全局 · ${esc(x.label)}</b><span>${esc(x.suggestion)}</span></div>`).join('')}${pending.map(x=>`<div><b>${esc(x.group||x.category)} · ${esc(x.title)}</b><span>建议考虑：${esc(x.options[0]||x.defaultValue)}；参考预设：${esc(x.defaultValue)}（待确认）</span></div>`).join('')}</div><label class="formLabel">确认人<input class="field" id="review-by" maxlength="100" placeholder="记录本次留空决定的人"></label><label class="formLabel">留空理由<input class="field" id="review-reason" maxlength="500" placeholder="例如：资料尚未取得，先导出供主会话补充"></label><div class="reviewActions"><button class="btn ghost" data-review-cancel>返回填写</button><button class="btn primary" data-review-confirm>确认留空并继续</button></div></section></div>`
 }
 function inspector() {
   const sub=byId(selectedSub), big=byId(sub?.parentId), group=big&&sub?big.title+'/'+sub.title:''
@@ -114,7 +152,7 @@ function inspector() {
 function workspace() {
   if (!workspaceOpen) return ''
   const sub=byId(selectedSub)
-  return `<div class="workspaceBackdrop" data-workspace="close"><section class="workspace" role="dialog" aria-modal="true" aria-label="项目工作台"><nav class="workspaceNav"><div class="section-kicker">Project workspace</div><h2>项目工作台</h2><p>全局设置与交付管理</p>${[['policy','全局政策'],['notes','便签管理'],['export','检查与导出']].map(([id,name])=>`<button class="workspaceNavItem ${tab===id?'active':''}" data-tab="${id}">${name}</button>`).join('')}</nav><div class="workspaceBody"><div class="workspaceHead"><span>${tab==='notes'?`当前目录 · ${esc(sub?.title||'')}`:'整个项目'}</span><button class="btn small ghost" data-workspace="close" aria-label="关闭项目工作台">关闭 ✕</button></div><div class="workspaceContent">${tab==='notes'?notesPanel(sub):tab==='policy'?policyPanel():exportPanel()}</div></div></section></div>`
+  return `<div class="workspaceBackdrop" data-workspace="close"><section class="workspace" role="dialog" aria-modal="true" aria-label="项目工作台"><nav class="workspaceNav"><div class="section-kicker">Project workspace</div><h2>项目工作台</h2><p>全局设置与交付管理</p>${[['policy',state.doc.globalConstraints ? '全局约束' : '全局政策'],['notes','便签管理'],['export','检查与导出']].map(([id,name])=>`<button class="workspaceNavItem ${tab===id?'active':''}" data-tab="${id}">${name}</button>`).join('')}</nav><div class="workspaceBody"><div class="workspaceHead"><span>${tab==='notes'?`当前目录 · ${esc(sub?.title||'')}`:'整个项目'}</span><button class="btn small ghost" data-workspace="close" aria-label="关闭项目工作台">关闭 ✕</button></div><div class="workspaceContent">${tab==='notes'?notesPanel(sub):tab==='policy'?policyPanel():exportPanel()}</div></div></section></div>`
 }
 function welcome() {
   return `<div class="app"><section class="welcome"><div class="welcomeCard"><div class="section-kicker">Project constraints</div><h1>等待项目问卷</h1><p>主会话完成目标分析后会打开此画布。</p></div></section><footer class="footer"><span>本地工作空间</span><span>本机保存</span></footer></div>`
@@ -224,7 +262,7 @@ app.addEventListener('click',async e=>{
     if(target.dataset.sub){lastLocatedQuestionId=target.dataset.question||null;selectSub(target.dataset.sub,target.dataset.question,target)}
     if(target.dataset.workspace==='open'){workspaceOpen=true;render();document.querySelector('[data-workspace="close"] .btn')?.focus()}
     if(target.dataset.workspace==='close'&&(target===e.target||target.tagName==='BUTTON')){workspaceOpen=false;render();document.querySelector('[data-workspace="open"]')?.focus()}
-    if(target.dataset.tab){tab=target.dataset.tab;render();document.querySelector(`.workspaceNavItem[data-tab="${tab}"]`)?.focus()}
+    if(target.dataset.tab){tab=target.dataset.tab;if(tab==='export') await refresh();else render();document.querySelector(`.workspaceNavItem[data-tab="${tab}"]`)?.focus()}
     if(target.hasAttribute('data-next-unanswered'))nextUnanswered()
     if(target.dataset.export){const [kind,format]=target.dataset.export.split(':');startAction({kind,format})}
     if(target.hasAttribute('data-submit'))startAction({submit:true})
@@ -247,7 +285,19 @@ app.addEventListener('change',async e=>{
     return
   }
   if(!t.dataset.policy)return
-  try{let value=t.value;if(['dataExport','allowPaid','allowFirewallPlatform','allowOverseasApi','allowNonOpenLicense'].includes(t.dataset.policy))value=value===''?null:value==='true';await api('/api/policy',{key:t.dataset.policy,value});await refresh();notice('全局政策已保存','success')}catch(err){notice(err.message)}
+  try {
+    const key = t.dataset.policy
+    const field = state.doc.globalConstraints?.find(item => item.key === key)
+    let value = t.value
+    if (field?.options) value = value === '' ? null : field.options[Number(value)].value
+    else if (['dataExport','allowPaid','allowFirewallPlatform','allowOverseasApi','allowNonOpenLicense'].includes(key))
+      value = value === '' ? null : value === 'true'
+    await api('/api/policy',{key,value})
+    const focused = document.activeElement?.dataset.policy
+    await refresh()
+    if (focused) app.querySelector(`[data-policy="${CSS.escape(focused)}"]`)?.focus()
+    notice('全局约束已保存','success')
+  } catch (err) { notice(err.message) }
 })
 app.addEventListener('input',e=>{
   const t=e.target

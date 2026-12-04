@@ -7,5 +7,6 @@ node_modules/
 *.ui-server.log
 *.webview2-profile/
 *.execution-pack.json
+*.delivery-review.json
 *.bak-*
 *.tmp-*

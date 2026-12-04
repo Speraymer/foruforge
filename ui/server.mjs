@@ -3,14 +3,16 @@ import { readFileSync, writeFileSync, copyFileSync, existsSync, renameSync, mkdi
 import { dirname, resolve, join, extname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
+import { deliveryReportPath, reviewDelivery } from '../scripts/delivery.mjs'
 import { createProject } from './plan.mjs'
-import { fresh, addNote, setLock, answerQuestion, questions, conflicts, exportPack, reviewGaps } from '../scripts/core.mjs'
+import { fresh, addNote, setLock, answerQuestion, questions, conflicts, exportPack, reviewGaps, deliveryOptions, setPolicy } from '../scripts/core.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const args = process.argv.slice(2)
 const arg = (name, fallback) => args.includes(name) ? args[args.indexOf(name) + 1] : fallback
 const dataFile = resolve(arg('--data', './work/project-constraint-canvas.json'))
 if (!dataFile.endsWith('.json')) throw Error('项目数据文件必须使用 .json 扩展名')
+const reportFile = deliveryReportPath(dataFile)
 const readyFile = arg('--ready', '')
 const port = Number(arg('--port', '0'))
 mkdirSync(dirname(dataFile), { recursive: true })
@@ -66,7 +68,15 @@ const server = http.createServer(async (req,res) => {
     if (req.method === 'GET' && url.pathname === '/api/health') return send(res,200,{ ok:true, dataFile, pid:process.pid })
     if (req.method === 'GET' && url.pathname === '/api/state') {
       const doc = read()
-      return send(res,200,{ doc, questions: doc ? questions(doc) : [], conflicts: doc ? conflicts(doc) : [], review:doc?reviewGaps(doc):null })
+      let delivery = null
+      if (doc && existsSync(reportFile)) {
+        try {
+          delivery = reviewDelivery(doc, JSON.parse(readFileSync(reportFile, 'utf8').replace(/^\uFEFF/, '')))
+        } catch (error) {
+          delivery = { status: '仍需复核', error: error.message }
+        }
+      }
+      return send(res,200,{ doc, delivery, questions: doc ? questions(doc) : [], conflicts: doc ? conflicts(doc) : [], deliveryOptions, review:doc?reviewGaps(doc):null })
     }
     if (req.method !== 'POST' || !url.pathname.startsWith('/api/')) return send(res,404,{error:'接口不存在'})
     if (!req.headers['content-type']?.startsWith('application/json')) return send(res,415,{error:'需要 JSON 请求'})
@@ -83,7 +93,7 @@ const server = http.createServer(async (req,res) => {
       if (doc) return send(res,409,{error:'此项目文件已经初始化；请使用新的项目文件'})
       if (typeof input.goal !== 'string' || !input.goal.trim() || input.goal.length > 300) return send(res,400,{error:'主会话需确定 1–300 字目标'})
       if (input.title !== undefined && (typeof input.title !== 'string' || !input.title.trim() || [...input.title.trim()].length > 8)) return send(res,400,{error:'展示标题需为 1–8 个字'})
-      doc = createProject(input.goal,input.profile || 'general',input.title,input.outline,input.requiredPolicyKeys)
+      doc = createProject(input.goal,input.profile || 'general',input.title,input.outline,input.requiredPolicyKeys,input)
       save(doc)
       return send(res,200,{doc,questions:questions(doc),conflicts:conflicts(doc),review:reviewGaps(doc)})
     }
@@ -96,14 +106,12 @@ const server = http.createServer(async (req,res) => {
       return send(res,200,{answer:doc.answers[input.id],conflicts:conflicts(doc)})
     }
     if (url.pathname === '/api/policy') {
-      if (!policyFields.has(input.key) || !['string','boolean'].includes(typeof input.value) && input.value !== null) return send(res,400,{error:'政策字段无效'})
-      doc.policy[input.key] = input.value
-      doc.policyConfirmed??={}
-      doc.policyConfirmed[input.key]=input.value!==null && input.value!==''
+      setPolicy(doc, input.key, input.value)
       save(doc)
       return send(res,200,{policy:doc.policy,conflicts:conflicts(doc)})
     }
     if (url.pathname === '/api/policy/confirm') {
+      if (doc.globalConstraints) return send(res,400,{error:'请逐项填写需要确认的全局约束'})
       if (!Array.isArray(input.keys) || input.keys.some(key=>!policyFields.has(key))) return send(res,400,{error:'政策字段无效'})
       doc.policyConfirmed??={}
       for (const key of input.keys) if (doc.policy[key]!==null && doc.policy[key]!==undefined && doc.policy[key]!=='') doc.policyConfirmed[key]=true
